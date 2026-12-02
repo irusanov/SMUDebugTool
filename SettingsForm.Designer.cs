@@ -1494,7 +1494,7 @@ namespace ZenStatesDebugTool
             this.textBoxCMD.Location = new System.Drawing.Point(104, 122);
             this.textBoxCMD.Margin = new System.Windows.Forms.Padding(4);
             this.textBoxCMD.Maximum = new decimal(new int[] {
-            255,
+            4095,
             0,
             0,
             0});
