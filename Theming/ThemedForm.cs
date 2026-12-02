@@ -199,9 +199,50 @@ namespace ZenStatesDebugTool.Theming
                 Theme.Apply(this);
                 StyleToolTips();
                 OnThemeApplied(null);
+
+                // After the theme: it turns the framed text boxes into boxes that don't size themselves
+                SuspendLayout();
+                UnstretchTableCells(this);
+                ResumeLayout(true);
             }
 
             base.OnLoad(e);
+        }
+
+        // A button or text box docked to fill a table cell whose row sizes itself: the row height comes from the
+        // controls in it, and for these (they don't size themselves) that is their current height, which the fill
+        // has set to the row. Any layout pass with a taller row (a label wrapping while the columns are still
+        // narrow, e.g. during the DPI scaling) leaves them stretched, and from then on they hold the row at that
+        // height: tall buttons and boxes, more so at high DPI. They keep their own height instead, centred in the
+        // row and still filling it across.
+        private static void UnstretchTableCells(Control parent)
+        {
+            foreach (Control control in parent.Controls)
+            {
+                if (parent is TableLayoutPanel table && control.Dock == DockStyle.Fill && !control.AutoSize
+                    && (control is ButtonBase || control is TextBoxBase) && table.GetRowSpan(control) == 1)
+                {
+                    int row = table.GetRow(control);
+                    if (row >= 0 && row < table.RowStyles.Count && table.RowStyles[row].SizeType == SizeType.AutoSize)
+                    {
+                        // Measured from the font: the current height is the stretched one, and so is what a
+                        // button that doesn't size itself reports as its preferred size
+                        int textHeight = TextRenderer.MeasureText("Xg", control.Font).Height;
+                        int height;
+                        if (control is TextBoxBase text)
+                            height = text.Multiline ? control.Height : textHeight + control.LogicalToDeviceUnits(7);
+                        else
+                            height = Math.Max(textHeight + control.LogicalToDeviceUnits(8), control.LogicalToDeviceUnits(23));
+
+                        control.Dock = DockStyle.None;
+                        control.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+                        control.Height = height;
+                    }
+                }
+
+                if (control.HasChildren)
+                    UnstretchTableCells(control);
+            }
         }
 
         // Tool tips are components, not controls: find them among the form's fields

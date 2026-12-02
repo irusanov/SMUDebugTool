@@ -59,12 +59,6 @@ namespace ZenStatesDebugTool
             InitTabStrip();
             InitLogPanelToggle();
 
-            // DPI diagnostics: the monitor DPI the window got, the system DPI fonts and the theme sizes start from,
-            // and the factor WinForms scaled the designer layout by
-            Shown += (_, __) => Log(string.Format(CultureInfo.InvariantCulture,
-                "DPI: monitor {0}, system {1}, theme scale {2:0.00}, layout scale {3:0.00} x {4:0.00}, font {5:0.##} pt = {6} px",
-                DeviceDpi, ControlStyler.SystemDpi, ControlStyler.DpiScale, AutoScaleFactor.Width, AutoScaleFactor.Height,
-                Font.SizeInPoints, Font.Height));
             InitDangerZone();
             InitLogToolbar();
             _numaUtil = new NUMAUtil();
