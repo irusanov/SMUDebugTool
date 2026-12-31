@@ -324,6 +324,69 @@ namespace ZenStatesDebugTool
                 }
             });
 
+            // Read-only: GET only, never a SET. Only codenames whose GET message is confirmed.
+            // Every physical core slot of the die is asked, not only the first
+            // PhysicalCoreCount, since fused-off cores can leave enabled ones above that range.
+            AddSection("SMU: Curve Optimizer GET probe", () =>
+            {
+                uint getMsg = cpu.smu.Rsmu.SMU_MSG_GetDldoPsmMargin;
+                int slots;
+                bool packed = false;
+                switch (cpu.info.codeName)
+                {
+                    case Cpu.CodeName.Rembrandt: // 0x2F
+                    case Cpu.CodeName.Cezanne:   // 0xC3
+                        slots = 8;
+                        break;
+                    case Cpu.CodeName.StrixPoint:   // 0x5E, not verified on hardware
+                        slots = 16;
+                        packed = true;
+                        break;
+                    case Cpu.CodeName.KrackanPoint: // 0x5E, not verified on hardware
+                    case Cpu.CodeName.KrackanPoint2:
+                        slots = 8;
+                        packed = true;
+                        break;
+                    default:
+                        AddLine($"Not run for {cpu.info.codeName}: its GET message is not confirmed.");
+                        return;
+                }
+
+                if (getMsg == 0)
+                {
+                    AddLine("No GetDldoPsmMargin message defined.");
+                    return;
+                }
+
+                AddLine($"GetDldoPsmMargin RSMU message 0x{getMsg:X2}, argument = {(packed ? "core slot packed (slot bits 23-20, CCX bits 31-28)" : "plain core slot index")}");
+                AddLine($"Enabled cores: {cpu.info.topology.cores}, core slots in topology: {cpu.info.topology.physicalCores}, slots asked: {slots}");
+                for (uint slot = 0; slot < slots; slot++)
+                {
+                    uint[] args = new uint[6];
+                    // Packed (Strix, Krackan): slot in bits 23-20, CCX in bits 31-28; plain index on the others
+                    args[0] = packed ? ((slot / 8) << 28) | ((slot % 8) << 20) : slot;
+                    uint sent = args[0];
+                    SMU.Status status = cpu.smu.SendRsmuCommand(getMsg, ref args);
+                    AddLine($"Slot {slot}: status {status} (0x{(byte)status:X2}), sent 0x{sent:X8}, arg0 0x{args[0]:X8}");
+                }
+            });
+
+            // Read-only, log only, not used for anything. Idea to verify, not a fact: the data fabric config registers
+            // (PCI 0:18h.x) may be reachable over SMN around 0x1C000 + function * 0x400 + offset. Offset 0 of a function
+            // should hold a vendor/device ID (0x1022 in the low half) if that holds; Enabled-core mask
+            // on Rembrandt may be function 1, offset 0x300 (0x1C700). No ECAM and no InpOut involved.
+            AddSection("SMN: Data fabric config probe (unverified)", () =>
+            {
+                uint[] addresses = { 0x1C000, 0x1C400, 0x1C700 };
+                foreach (uint address in addresses)
+                {
+                    uint value = 0;
+                    AddLine(cpu.ReadDwordEx(address, ref value)
+                        ? $"0x{address:X8}: 0x{value:X8}"
+                        : $"0x{address:X8}: <FAILED>");
+                }
+            });
+
             AddSection("MSR: P-States", () =>
             {
                 for (uint i = 0; i < 8; i++)
@@ -350,16 +413,18 @@ namespace ZenStatesDebugTool
 
             var addresses = new List<string>();
             var messages = new List<string>();
-            foreach (FieldInfo field in mailbox.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
+            // The mailbox classes declare their addresses and messages as properties
+            foreach (PropertyInfo property in mailbox.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
             {
-                object value = field.GetValue(mailbox);
-                if (!(value is uint number))
+                if (property.GetIndexParameters().Length != 0 || !property.CanRead || property.PropertyType != typeof(uint))
                     continue;
 
-                if (field.Name.StartsWith("SMU_ADDR_"))
-                    addresses.Add($"   {field.Name + ":",-40}0x{number:X8}");
-                else if (field.Name.StartsWith("SMU_MSG_") && number != 0)
-                    messages.Add($"   {field.Name + ":",-40}0x{number:X2}");
+                uint number = (uint)property.GetValue(mailbox, null);
+
+                if (property.Name.StartsWith("SMU_ADDR_"))
+                    addresses.Add($"   {property.Name + ":",-40}0x{number:X8}");
+                else if (property.Name.StartsWith("SMU_MSG_") && number != 0)
+                    messages.Add($"   {property.Name + ":",-40}0x{number:X2}");
             }
 
             foreach (string line in addresses)
@@ -504,6 +569,10 @@ namespace ZenStatesDebugTool
 
             if (!string.IsNullOrEmpty(t.fuseNote))
                 sb.AppendLine($"{"Note:",-19}{t.fuseNote}");
+
+            if (t.dfId0 != 0 || t.dfId1 != 0 || t.dfCoreMask != 0)
+                sb.AppendLine($"{"Data fabric:",-19}IDs 0x{t.dfId0:X8}, 0x{t.dfId1:X8}, enabled-core register 0x{t.dfCoreMask:X8}");
+            sb.AppendLine($"{"Core map:",-19}{(t.coreMapSource ?? "none")}");
 
             return sb.ToString().TrimEnd();
         }

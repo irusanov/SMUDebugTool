@@ -296,6 +296,7 @@ namespace ZenStatesDebugTool
             formToolTip.SetToolTip(checkBoxReportScan, "Ends the debug report with an SMU mailbox scan, to find mailboxes the core does not know. The scan writes to the SMU and can hang the system; the rest of the report is saved before it starts.");
             formToolTip.SetToolTip(checkBoxProfileLimits, "Save, load and apply at startup the PPT, TDC, EDC, scalar and FMax values with the profile. Unchecked, the profile only holds the Curve Optimizer (and Curve Shaper) margins. The choice is saved in the profile.");
             InitProfileLimitsOption();
+            formToolTip.SetToolTip(checkBoxShowFusedOffCores, "Test: the core control on the CPU tab also offers the cores that are fused off, tagged by their physical slot. They are not expected to turn on.");
             formToolTip.SetToolTip(checkBoxAutoUninstallDriver, "Stops and removes the inpoutx64 driver service when the last instance of SMUDebugTool or ZenTimings exits.");
 
             SelectDefaultTab();
@@ -340,9 +341,9 @@ namespace ZenStatesDebugTool
                 {
                     int index = margin.Item1;
                     int value = margin.Item2;
-                    if (IsCoreEnabled(index))
+                    if (IsCoreUsableForCO(index))
                     {
-                        if (cpu.SetPsmMarginSingleCore(EncodeCoreMarginBitmask(index), Convert.ToInt32(value)))
+                        if (cpu.SetPsmMarginSingleCore(EncodeCoreMarginSetMask(index), Convert.ToInt32(value)))
                             applied++;
                         else
                             failed++;
@@ -673,6 +674,18 @@ namespace ZenStatesDebugTool
             int coresInCcx = 8 / ccxInCcd;
             for (int core = 0; core < cpu.info.topology.cores; ++core)
             {
+                // With a core map (core fuse or data fabric) the logical core is mapped to its physical slot, so the
+                // enabled cores are targeted, not the first ones
+                uint? mapped = cpu.MakeCoreMaskForLogicalCore(core);
+                if (mapped != null)
+                {
+                    int mappedCcd = (int)(mapped.Value >> 28);
+                    int mappedCcx = cpu.info.family > Cpu.Family.FAMILY_17H ? 0 : (int)((mapped.Value >> 24) & 0xF);
+                    int mappedSlot = (int)((mapped.Value >> 20) & 0xF);
+                    l.Add(new CoreListItem(mappedCcd, mappedCcx, mappedSlot, core, mapped.Value));
+                    continue;
+                }
+
                 int ccd = core / 8;
                 int ccx = core / coresInCcx;
                 l.Add(new CoreListItem(ccd, ccx, core, core, cpu.MakeCoreMask((uint)core, (uint)ccd, (uint)ccx)));
@@ -694,7 +707,27 @@ namespace ZenStatesDebugTool
 
         private void InitCoreControl()
         {
-            uint cores = (uint)GetPhysicalCoreCount();
+            // With the fused core map, cores disabled for this boot (downcore) stay listed, unchecked, so they can be
+            // turned back on; without it only the enabled cores are offered.
+            // Test option (Settings): also offer the slots that are fused off, to see whether the downcore config can
+            // turn them on. The downcore tags then are the physical slot in the CCD for every core.
+            bool useFusedMap = HasFusedCoreMap;
+            bool allowFusedOffCores = AppSettings.Instance.ShowFusedOffCores;
+
+            // Start from all off, as this runs again when the option changes
+            for (int i = 0; i < 16; i++)
+            {
+                Control[] found = Controls.Find($"checkBox{i}", true);
+                if (found.Length > 0 && found[0] is CheckBox box)
+                {
+                    box.Enabled = false;
+                    box.Checked = false;
+                    box.Tag = null;
+                    formToolTip.SetToolTip(box, null);
+                }
+            }
+
+            uint cores = (uint)(useFusedMap ? GetCoreSlotCount() : GetPhysicalCoreCount());
             uint coresPerGroup = 8;
             uint logicalIndexGroup1 = 0;
             uint logicalIndexGroup2 = 0;
@@ -702,8 +735,11 @@ namespace ZenStatesDebugTool
             for (uint i = 0; i < cores; i++)
             {
                 uint mapIndex = i / coresPerGroup;
+                bool enabled = IsCoreEnabled((int)i);
 
-                if (IsCoreEnabled((int)i))
+                bool fusedOff = useFusedMap && !IsCoreFused((int)i);
+
+                if ((useFusedMap && allowFusedOffCores) || (useFusedMap ? IsCoreFused((int)i) : enabled))
                 {
                     try
                     {
@@ -711,9 +747,17 @@ namespace ZenStatesDebugTool
                         if (control != null)
                         {
                             control.Enabled = true;
-                            control.Checked = true;
+                            control.Checked = enabled;
+                            if (fusedOff)
+                                formToolTip.SetToolTip(control, $"Core {i} is fused off (test: offered anyway).");
+                            else if (!enabled)
+                                formToolTip.SetToolTip(control, $"Core {i} exists but is disabled for this boot. Check it and apply to turn it back on.");
 
-                            int? logicalInCcd = GetLogicalIndexInCcd((int)i);
+                            // The downcore bit of a core is its index among the cores of its CCD that exist, which the
+                            // fused map gives whatever is disabled now; the APOB only numbers the enabled ones
+                            int? logicalInCcd = useFusedMap && allowFusedOffCores
+                                ? (int)(i % coresPerGroup)
+                                : useFusedMap ? GetFusedIndexInCcd((int)i) : GetLogicalIndexInCcd((int)i);
 
                             if (mapIndex == 0) // Group 1
                             {
@@ -965,14 +1009,14 @@ namespace ZenStatesDebugTool
 
             if (supported)
             {
-                uint cores = (uint)GetPhysicalCoreCount();
+                uint cores = (uint)GetCoSlotCount();
                 for (var i = 0; i < cores; i++)
                 {
                     NumericUpDown control = GetCOControl(i);
                     if (control == null)
                         continue;
 
-                    if (IsCoreEnabled(i))
+                    if (IsCoreUsableForCO(i))
                     {
                         control.Enabled = true;
                         uint? margin = cpu.GetPsmMarginSingleCore(EncodeCoreMarginBitmask(i));
@@ -1387,7 +1431,7 @@ namespace ZenStatesDebugTool
             for (int ccd = 0; ccd < ccdCount; ccd++)
             {
                 int startCore = ccd * coresPerCcd;
-                int endCore = Math.Min(startCore + coresPerCcd, GetPhysicalCoreCount());
+                int endCore = Math.Min(startCore + coresPerCcd, GetCoSlotCount());
                 int coresInCcd = endCore - startCore;
                 if (coresInCcd <= 0) break;
 
@@ -1610,7 +1654,7 @@ namespace ZenStatesDebugTool
         private IEnumerable<NumericUpDown> GetCcdControls(int ccd)
         {
             int startCore = ccd * 8;
-            int endCore = Math.Min(startCore + 8, GetPhysicalCoreCount());
+            int endCore = Math.Min(startCore + 8, GetCoSlotCount());
             for (int i = startCore; i < endCore; i++)
             {
                 NumericUpDown control = GetCOControl(i);
@@ -1635,7 +1679,7 @@ namespace ZenStatesDebugTool
         {
             if (cpu.info.topology.ccds > 0)
             {
-                return (int)cpu.info.topology.ccds;
+                return Math.Max((int)cpu.info.topology.ccds, (int)Math.Ceiling(GetCoSlotCount() / 8.0));
             }
 
             return Math.Max(1, (int)Math.Ceiling(GetPhysicalCoreCount() / 8.0));
@@ -1644,6 +1688,39 @@ namespace ZenStatesDebugTool
         private int GetPhysicalCoreCount()
         {
             return (int)cpu.info.topology.physicalCores;
+        }
+
+        // No APOB core map and no core disable map: nothing says which cores exist.
+        private bool HasNoCoreMap
+        {
+            get { return GetApobCoreMap() == null && cpu.info.topology.coreDisableMap == null; }
+        }
+
+        // Core slots offered on the PBO tab. Without a core map, Strix Point offers its 16 slots (2 CCX of 8) and
+        // Krackan its 8, whatever CPUID counts, since the enabled cores can sit anywhere in them.
+        private int GetCoSlotCount()
+        {
+            int physical = GetPhysicalCoreCount();
+            if (!HasNoCoreMap)
+                return physical;
+
+            switch (cpu.info.codeName)
+            {
+                case Cpu.CodeName.StrixPoint:
+                    return Math.Max(physical, 16);
+                case Cpu.CodeName.KrackanPoint:
+                case Cpu.CodeName.KrackanPoint2:
+                    return Math.Max(physical, 8);
+                default:
+                    return physical;
+            }
+        }
+
+        // Curve Optimizer: with no core map every slot is left enabled. A margin that can't be read stays at 0, and one
+        // that can't be applied is reported as failed.
+        private bool IsCoreUsableForCO(int coreIndex)
+        {
+            return IsCoreEnabled(coreIndex) || (HasNoCoreMap && coreIndex < GetCoSlotCount());
         }
 
         private ApobCoreMap GetApobCoreMap()
@@ -1690,6 +1767,50 @@ namespace ZenStatesDebugTool
             }
 
             return null;
+        }
+
+        // The fuses say which cores exist, whatever is disabled for this boot. Used only when the enabled cores are
+        // known too (APOB core map or core disable map), otherwise every core would show as off.
+        private bool HasFusedCoreMap
+        {
+            get
+            {
+                return cpu.info.topology.coreFusedOffMap != null
+                    && (GetApobCoreMap() != null || cpu.info.topology.coreDisableMap != null);
+            }
+        }
+
+        // Core slots up to the last CCD in the fuses, so a CCD disabled for this boot has its slots too
+        private int GetCoreSlotCount()
+        {
+            uint[] fused = cpu.info.topology.coreFusedOffMap;
+            return Math.Max(GetPhysicalCoreCount(), fused != null ? fused.Length * 8 : 0);
+        }
+
+        // A core that exists in silicon (not fused off), enabled for this boot or not.
+        private bool IsCoreFused(int coreIndex)
+        {
+            uint[] fused = cpu.info.topology.coreFusedOffMap;
+            if (fused == null)
+                return IsCoreEnabled(coreIndex);
+
+            int ccd = coreIndex / 8;
+            return ccd < fused.Length && ((fused[ccd] >> (coreIndex % 8)) & 1) == 0;
+        }
+
+        // Position of the core among the cores of its CCD that exist, in physical order.
+        private int? GetFusedIndexInCcd(int coreIndex)
+        {
+            if (!IsCoreFused(coreIndex))
+                return null;
+
+            int index = 0;
+            for (int i = coreIndex - coreIndex % 8; i < coreIndex; i++)
+            {
+                if (IsCoreFused(i))
+                    index++;
+            }
+            return index;
         }
 
         private bool IsCoreEnabled(int coreIndex)
@@ -1876,8 +1997,8 @@ namespace ZenStatesDebugTool
         {
             try
             {
-                uint[] args = ZenStates.Core.Utils.MakeCmdArgs();
                 string[] userArgs = textBoxARG0.Text.Trim().Split(',');
+                uint[] args = ZenStates.Core.Utils.MakeCmdArgs(0, (uint)userArgs.Length);
 
                 TryConvertToUint(textBoxCMDAddress.Text, out uint addrMsg);
                 TryConvertToUint(textBoxRSPAddress.Text, out uint addrRsp);
@@ -3746,8 +3867,25 @@ namespace ZenStatesDebugTool
             }
         }
 
+        // The core mask for a per-core SET. Same as for GET, except on Rembrandt where GET takes the plain slot index and
+        // SET the slot in bits 23-20 (not verified on hardware).
+        private uint EncodeCoreMarginSetMask(int coreIndex)
+        {
+            if (cpu.info.codeName == Cpu.CodeName.Rembrandt)
+                return (uint)coreIndex << 20;
+
+            return EncodeCoreMarginBitmask(coreIndex);
+        }
+
         private uint EncodeCoreMarginBitmask(int coreIndex, int coresPerCCD = 8)
         {
+            // Strix Point and Krackan (not verified on hardware): the core slot goes in bits 23-20 for GET and SET alike;
+            // Strix Point has 16 slots, the second set of 8 (CCX 1) is flagged in bits 31-28.
+            if (cpu.info.codeName == Cpu.CodeName.StrixPoint)
+                return ((uint)(coreIndex / 8) << 28) | ((uint)(coreIndex % 8) << 20);
+            if (cpu.info.codeName == Cpu.CodeName.KrackanPoint || cpu.info.codeName == Cpu.CodeName.KrackanPoint2)
+                return (uint)coreIndex << 20;
+
             if (cpu.smu.SMU_TYPE >= SMU.SmuType.TYPE_APU0 && cpu.smu.SMU_TYPE <= SMU.SmuType.TYPE_APU2)
             {
                 return (uint)coreIndex;
@@ -3780,16 +3918,16 @@ namespace ZenStatesDebugTool
             }
 
             var failedCores = new List<int>();
-            for (var i = 0; i < GetPhysicalCoreCount(); i++)
+            for (var i = 0; i < GetCoSlotCount(); i++)
             {
-                if (!IsCoreEnabled(i))
+                if (!IsCoreUsableForCO(i))
                     continue;
 
                 NumericUpDown control = GetCOControl(i);
                 if (control == null || !control.Enabled || !IsEdited(control))
                     continue;
 
-                if (!cpu.SetPsmMarginSingleCore(EncodeCoreMarginBitmask(i), Convert.ToInt32(control.Value)))
+                if (!cpu.SetPsmMarginSingleCore(EncodeCoreMarginSetMask(i), Convert.ToInt32(control.Value)))
                     failedCores.Add(i);
             }
 
@@ -4115,12 +4253,12 @@ namespace ZenStatesDebugTool
         private void BulkMarginChangeHandler(int ccd, int step = 1)
         {
             int startCore = ccd * 8;
-            int endCore = Math.Min(startCore + 8, GetPhysicalCoreCount());
+            int endCore = Math.Min(startCore + 8, GetCoSlotCount());
 
             for (var i = startCore; i < endCore; ++i)
             {
                 NumericUpDown control = GetCOControl(i);
-                if (control != null && control.Enabled && IsCoreEnabled(i))
+                if (control != null && control.Enabled && IsCoreUsableForCO(i))
                 {
                     decimal newValue = control.Value + step;
                     newValue = Math.Max(control.Minimum, Math.Min(control.Maximum, newValue));
@@ -4183,7 +4321,7 @@ namespace ZenStatesDebugTool
 
             if (IsCurveOptimizerSupported)
             {
-                for (var i = 0; i < GetPhysicalCoreCount(); i++)
+                for (var i = 0; i < GetCoSlotCount(); i++)
                 {
                     NumericUpDown control = GetCOControl(i);
                     if (control != null && control.Enabled)
@@ -4908,6 +5046,7 @@ namespace ZenStatesDebugTool
             try
             {
                 checkBoxAutoUninstallDriver.Checked = AppSettings.Instance.AutoUninstallDriver;
+                checkBoxShowFusedOffCores.Checked = AppSettings.Instance.ShowFusedOffCores;
                 InitDriverNotificationCombo();
                 InitMaxVoltageSetting();
                 InitDefaultTabCombo();
@@ -4929,6 +5068,7 @@ namespace ZenStatesDebugTool
 
         private bool SettingsChanged =>
             checkBoxAutoUninstallDriver.Checked != AppSettings.Instance.AutoUninstallDriver
+            || checkBoxShowFusedOffCores.Checked != AppSettings.Instance.ShowFusedOffCores
             || (SelectedNotificationLevel ?? AppSettings.Instance.AutoUninstallDriverNotificationLevel) != AppSettings.Instance.AutoUninstallDriverNotificationLevel
             || IsMaxVoltageChanged
             || (SelectedDefaultTab != null && SelectedDefaultTab != DefaultTabPage.Name)
@@ -4953,8 +5093,10 @@ namespace ZenStatesDebugTool
         private void ButtonSaveSettings_Click(object sender, EventArgs e)
         {
             bool limitChanged = IsMaxVoltageChanged;
+            bool fusedOffCoresChanged = checkBoxShowFusedOffCores.Checked != AppSettings.Instance.ShowFusedOffCores;
 
             AppSettings.Instance.AutoUninstallDriver = checkBoxAutoUninstallDriver.Checked;
+            AppSettings.Instance.ShowFusedOffCores = checkBoxShowFusedOffCores.Checked;
             if (SelectedNotificationLevel is int level)
                 AppSettings.Instance.AutoUninstallDriverNotificationLevel = level;
             AppSettings.Instance.MaxCpuVoltage = (double)numericUpDownMaxVoltage.Value;
@@ -4964,6 +5106,9 @@ namespace ZenStatesDebugTool
 
             if (limitChanged)
                 PopulateVidList();
+
+            if (fusedOffCoresChanged)
+                InitCoreControl();
 
             // The task is only changed when the selection differs; this can ask for confirmation (security warning)
             if (SelectedStartupMode != savedStartupMode)

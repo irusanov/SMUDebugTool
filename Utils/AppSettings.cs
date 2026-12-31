@@ -39,6 +39,9 @@ namespace ZenStatesDebugTool
         // Highest voltage the manual OC voltage (VID) control on the CPU tab offers, in volts
         public double MaxCpuVoltage { get; set; } = DefaultMaxCpuVoltage;
 
+        // CPU tab core control: also offer the core slots that are fused off (test; they are not expected to turn on)
+        public bool ShowFusedOffCores { get; set; } = false;
+
         private static AppSettings Load()
         {
             try

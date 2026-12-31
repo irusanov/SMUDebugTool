@@ -296,6 +296,7 @@ namespace ZenStatesDebugTool
             this.labelAgesa = new System.Windows.Forms.Label();
             this.agesaInfoLabel = new System.Windows.Forms.Label();
             this.tabPageSettings = new System.Windows.Forms.TabPage();
+            this.checkBoxShowFusedOffCores = new System.Windows.Forms.CheckBox();
             this.comboBoxDefaultTab = new System.Windows.Forms.ComboBox();
             this.labelDefaultTab = new System.Windows.Forms.Label();
             this.buttonDiscardSettings = new System.Windows.Forms.Button();
@@ -3984,6 +3985,7 @@ namespace ZenStatesDebugTool
             // 
             // tabPageSettings
             // 
+            this.tabPageSettings.Controls.Add(this.checkBoxShowFusedOffCores);
             this.tabPageSettings.Controls.Add(this.comboBoxDefaultTab);
             this.tabPageSettings.Controls.Add(this.labelDefaultTab);
             this.tabPageSettings.Controls.Add(this.buttonDiscardSettings);
@@ -4002,6 +4004,17 @@ namespace ZenStatesDebugTool
             this.tabPageSettings.TabIndex = 10;
             this.tabPageSettings.Text = "Settings";
             this.tabPageSettings.UseVisualStyleBackColor = true;
+            // 
+            // checkBoxShowFusedOffCores
+            // 
+            this.checkBoxShowFusedOffCores.AutoSize = true;
+            this.checkBoxShowFusedOffCores.Location = new System.Drawing.Point(9, 184);
+            this.checkBoxShowFusedOffCores.Name = "checkBoxShowFusedOffCores";
+            this.checkBoxShowFusedOffCores.Size = new System.Drawing.Size(218, 17);
+            this.checkBoxShowFusedOffCores.TabIndex = 10;
+            this.checkBoxShowFusedOffCores.Text = "Offer fused off cores in core control (test)";
+            this.checkBoxShowFusedOffCores.UseVisualStyleBackColor = true;
+            this.checkBoxShowFusedOffCores.CheckedChanged += new System.EventHandler(this.SettingsControl_Changed);
             // 
             // comboBoxDefaultTab
             // 
@@ -4286,6 +4299,7 @@ namespace ZenStatesDebugTool
         private System.Windows.Forms.TabPage tabPageInfo;
         private System.Windows.Forms.TabPage tabPageSettings;
         private System.Windows.Forms.CheckBox checkBoxAutoUninstallDriver;
+        private System.Windows.Forms.CheckBox checkBoxShowFusedOffCores;
         private System.Windows.Forms.Label labelDriverNotifications;
         private System.Windows.Forms.ComboBox comboBoxDriverNotifications;
         private System.Windows.Forms.TableLayoutPanel tableLayoutPanel3;
